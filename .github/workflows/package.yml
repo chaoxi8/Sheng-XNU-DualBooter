@@ -264,6 +264,20 @@ jobs:
               out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
           PY
 
+      - name: prepare signed root policies and Data seed
+        if: inputs.os == 'macos'
+        working-directory: UniXNU
+        env:
+          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UNIXNU_LAB_PASSWORD}" ]; then
+            export UNIXNU_LAB_PASSWORD="password"
+            echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password'. Change it after first login!"
+          fi
+          python3 ../device/scripts/prepare-macos-install.py
+
       - uses: actions/cache@v4
         if: inputs.os == '27'
         with:
@@ -337,6 +351,60 @@ jobs:
           fi
           scripts/package.sh "${args[@]}"
 
+      - name: build macOS root image for unixnu partition
+        if: inputs.os == 'macos'
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          sys.path.insert(0, 'scripts')
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          args = parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27'])
+          ctx = Context(args)
+          objects = []
+          for window in ctx.board['userdata']['windows']:
+              name = window['name']
+              hashes = Path(ctx.tree) / 'build' / ('verified-root-' + name) / 'hashes.bin'
+              if not hashes.is_file():
+                  raise SystemExit(f'missing local root hash table: {hashes}')
+              objects += ['--object', f'{name}.vroot={hashes}']
+          command = ['./unixnu', 'build', 'userdata', '-D', '../device', '--os', 'macos-27', *objects]
+          print('+ ' + ' '.join(command), flush=True)
+          subprocess.run(command, cwd=os.getcwd(), check=True, env=dict(os.environ))
+          PY
+
+      - name: stage and compress macOS root image
+        if: inputs.os == 'macos'
+        run: |
+          set -euo pipefail
+          WORK_DIR="${{ steps.refs.outputs.work_dir }}"
+          test -s "$WORK_DIR/userdata/userdata-root.img"
+          test -s "$WORK_DIR/userdata/userdata-root.json"
+          cp "$WORK_DIR/userdata/userdata-root.json" unixnu-root.json
+          zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o unixnu-root.img.zst
+          sha256sum unixnu-root.img.zst unixnu-root.json > unixnu-root.sha256
+          ls -lh unixnu-root.img.zst unixnu-root.json
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          report = json.loads(Path('unixnu-root.json').read_text())
+          compressed = Path('unixnu-root.img.zst')
+          digest = hashlib.sha256()
+          with compressed.open('rb') as handle:
+              while True:
+                  block = handle.read(8 * 1024 * 1024)
+                  if not block:
+                      break
+                  digest.update(block)
+          print(f"root raw image: {report['image_bytes']} bytes sha256={report['image_sha256']}")
+          print(f"root compressed: {compressed.stat().st_size} bytes sha256={digest.hexdigest()}")
+          PY
+
       - uses: actions/cache/save@v4
         if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
         with:
@@ -394,3 +462,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           path: dualboot-images/
+
+      - name: macOS root image
+        if: inputs.os == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-root-macos-27-16k-128g
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            unixnu-root.img.zst
+            unixnu-root.json
+            unixnu-root.sha256
