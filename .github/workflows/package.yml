@@ -134,7 +134,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU-sheng
-          ref: main
+          ref: 68e4e530477c6629341bcb4603cd3306bd337d9f
           path: device
           submodules: recursive
       - uses: actions/checkout@v4
@@ -262,6 +262,55 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write('seed=' + seed + '\n')
               out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
+          PY
+
+      - name: fetch exact stock HyperOS boot image (CN OS3.0.306.0.WNXCNXM)
+        env:
+          ROM_URL: https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.306.0.WNXCNXM/sheng_images_OS3.0.306.0.WNXCNXM_20260911.0000.00_16.0_cn_1e29f3b855.tgz
+          ROM_MD5: 1e29f3b85543fec39ffdf0f6816d9ca6
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/cn306.rom.tgz"
+          dest="$RUNNER_TEMP/cn306-stock"
+          mkdir -p "$dest"
+          curl -fL --retry 4 --retry-all-errors --connect-timeout 30 -o "$archive" "$ROM_URL"
+          python3 - "$archive" "$dest/boot.img" "$ROM_MD5" <<'PY'
+          import hashlib, os, sys, tarfile
+          archive, target, expected_md5 = sys.argv[1:4]
+          md5 = hashlib.md5()
+          sha256 = hashlib.sha256()
+          with open(archive, 'rb') as handle:
+              while True:
+                  block = handle.read(8 * 1024 * 1024)
+                  if not block:
+                      break
+                  md5.update(block)
+                  sha256.update(block)
+          if md5.hexdigest() != expected_md5:
+              raise SystemExit('CN306 archive MD5 mismatch: ' + md5.hexdigest())
+          print('CN306 archive verified by MD5; sha256=' + sha256.hexdigest(), flush=True)
+          found = False
+          with tarfile.open(archive, 'r:gz') as tf:
+              for member in tf:
+                  normalized = member.name.lstrip('./')
+                  if member.isfile() and (normalized == 'images/boot.img' or normalized.endswith('/images/boot.img')):
+                      source = tf.extractfile(member)
+                      if source is None:
+                          raise SystemExit('cannot read images/boot.img from CN306 archive')
+                      digest = hashlib.sha256()
+                      with open(target, 'wb') as out:
+                          while True:
+                              block = source.read(8 * 1024 * 1024)
+                              if not block:
+                                  break
+                              out.write(block)
+                              digest.update(block)
+                      print(f'extracted {member.name}: {os.path.getsize(target)} bytes sha256={digest.hexdigest()}', flush=True)
+                      found = True
+                      break
+          if not found:
+              raise SystemExit('images/boot.img not found in CN306 archive')
+          os.unlink(archive)
           PY
 
       - name: prepare signed root policies and Data seed
@@ -441,11 +490,10 @@ jobs:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
           PATCH_REPORT: ${{ runner.temp }}/unixnu-patch.json
         run: |
-          STOCK_BOOT="device/.cache/firmware/sheng/porting-inputs/boot.img"
-          if [ ! -f "$STOCK_BOOT" ]; then
-            STOCK_BOOT=$(find device/.cache/firmware -name boot.img -print -quit 2>/dev/null || true)
-          fi
-          [ -f "$STOCK_BOOT" ] || { echo "stock boot.img not found under device/.cache/firmware" >&2; exit 1; }
+          # Embed the stock kernel from the tablet's exact CN OS3.0.306.0 build,
+          # not the global OS3.0.305.0 firmware used for macOS driver extraction.
+          STOCK_BOOT="$RUNNER_TEMP/cn306-stock/boot.img"
+          [ -f "$STOCK_BOOT" ] || { echo "exact CN306 stock boot.img not found" >&2; exit 1; }
           LLVM_BIN="$(brew --prefix llvm)/bin"
           make -C . selector LLVM_BIN="$LLVM_BIN" AARCH64_CC="$LLVM_BIN/clang"
           python3 tools/build_dualboot_images.py \
