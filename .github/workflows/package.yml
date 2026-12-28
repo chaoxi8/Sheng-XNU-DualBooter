@@ -93,7 +93,7 @@ jobs:
             fi
           }
           UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "")
+          NATIVEMETAL_REF="19d7e705ad716b3659908a7bc2eb7536de0b65e0"
           EFFECTIVE_PAGE="$PAGE_INPUT"
           case "$OS_INPUT" in
             macos)
@@ -130,7 +130,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
-      - name: Check out latest UniXNU-sheng
+      - name: Check out pinned UniXNU-sheng
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU-sheng
