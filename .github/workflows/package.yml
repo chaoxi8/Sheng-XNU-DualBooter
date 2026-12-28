@@ -44,6 +44,14 @@ on:
         description: "NativeMetal companion commit (empty: 19d7e705 for main; use 6e484f52 with v1.0.1/v1.0.2)"
         type: string
         default: ""
+      safe_display:
+        description: "Diagnostic only: strip newer UBWC/VBlank/DP/AWDL/ALS/AKS-keybag/fingerprint live flags from the macOS override"
+        type: boolean
+        default: false
+      build_root:
+        description: "Build the large macOS root image artifact (disable when testing only a new boot image)"
+        type: boolean
+        default: true
       init_data:
         description: "Create a NEW installation seed if no saved seed exists (macos / iPadOS 27)"
         type: boolean
@@ -186,6 +194,34 @@ jobs:
             args+=(--data-gib "$INPUT_DATA_GIB")
           fi
           python3 tools/patch_unixnu_sheng.py "${args[@]}"
+
+      - name: apply conservative display diagnostic arguments
+        if: inputs.os == 'macos' && inputs.safe_display
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import ast, re
+          p = Path('device/board.toml')
+          lines = p.read_text(encoding='utf-8').splitlines(keepends=True)
+          section = None
+          changed = 0
+          remove = {'dpu-ubwc=2', 'dpu-vblank=1', 'dp=3', 'awdl=1', 'als=2', 'aks-sls=3', 'aks-keybag=1', 'fingerprint=1'}
+          for i, line in enumerate(lines):
+              stripped = line.strip()
+              if stripped.startswith('[') and stripped.endswith(']'):
+                  section = stripped[1:-1]
+              if section == 'os_overrides.macos-27.3-26C5035r.payload' and stripped.startswith('"kernel_args"'):
+                  prefix, _, raw = line.partition('=')
+                  values = ast.literal_eval(raw.strip())
+                  kept = [value for value in values if value not in remove]
+                  removed = sorted(set(values) & remove)
+                  lines[i] = prefix + '= ' + repr(kept).replace("'", '"') + '\n'
+                  changed += 1
+                  print('removed macOS runtime args:', ', '.join(removed))
+          if changed != 1:
+              raise SystemExit(f'expected exactly one macOS kernel_args line, changed {changed}')
+          p.write_text(''.join(lines), encoding='utf-8')
+          PY
 
       - name: select Xcode
         run: |
@@ -415,7 +451,7 @@ jobs:
           scripts/package.sh "${args[@]}"
 
       - name: build macOS root image for unixnu partition
-        if: inputs.os == 'macos'
+        if: inputs.os == 'macos' && inputs.build_root
         working-directory: UniXNU
         run: |
           set -euo pipefail
@@ -442,7 +478,7 @@ jobs:
           PY
 
       - name: stage and compress macOS root image
-        if: inputs.os == 'macos'
+        if: inputs.os == 'macos' && inputs.build_root
         run: |
           set -euo pipefail
           WORK_DIR="${{ steps.refs.outputs.work_dir }}"
@@ -526,7 +562,7 @@ jobs:
           path: dualboot-images/
 
       - name: macOS root image
-        if: inputs.os == 'macos'
+        if: inputs.os == 'macos' && inputs.build_root
         uses: actions/upload-artifact@v4
         with:
           name: unixnu-root-macos-27-16k-128g
